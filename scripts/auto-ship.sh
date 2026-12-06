@@ -3,6 +3,8 @@
 # No-op when dirty, when the hailports token is missing, or when signing identity is missing.
 # Uses `gh auth token --user hailports` so Valmont (or any other account) can stay active.
 set -euo pipefail
+# launchd has a tiny PATH; keep Homebrew gh reachable.
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOG="$HOME/Library/Logs/arrange-auto-ship.log"
 mkdir -p "$(dirname "$LOG")"
