@@ -48,17 +48,28 @@ enum ArrangeUpdater {
     }
 
     private static func runCheck() throws {
+        let cli = CommandLine.arguments.contains("--check-update")
         guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else { return }
         // One retry: api.github.com occasionally times out on wake / egress flap.
         let data = try fetch(url, timeout: 30, attempts: 2)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let tag = ((json["tag_name"] as? String) ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "v"))
-        guard !tag.isEmpty, isNewer(tag, than: currentShortVersion) else { return }
+        guard !tag.isEmpty else { return }
+        if !isNewer(tag, than: currentShortVersion) {
+            if cli {
+                fputs("installed \(currentShortVersion); feed \(tag); up to date; auto on; every 6 h\n", stdout)
+            }
+            return
+        }
         guard let assets = json["assets"] as? [[String: Any]],
               let asset = assets.first(where: { (($0["name"] as? String) ?? "").hasSuffix(".dmg") }),
               let download = asset["browser_download_url"] as? String,
               let downloadURL = URL(string: download) else {
             throw UpdateError.noDMG
+        }
+        if cli {
+            fputs("installed \(currentShortVersion); feed \(tag); would install \(tag); auto on; every 6 h\n", stdout)
+            return
         }
         NSLog("Arrange: updating %@ → %@", currentShortVersion, tag)
         let dmg = try downloadFile(downloadURL, name: (asset["name"] as? String) ?? "Arrange.dmg")
