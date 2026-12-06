@@ -12,7 +12,7 @@ its own canvas**.
 
 ## Install
 
-Download **Arrange-1.1.3.dmg** from [Releases](https://github.com/hailports/arrange/releases/latest), open it, and drag
+Download **Arrange-1.2.dmg** from [Releases](https://github.com/hailports/arrange/releases/latest), open it, and drag
 Arrange to Applications.
 
 It is ad-hoc signed and **not notarized**, so the first launch is blocked with "Apple could not verify…".
