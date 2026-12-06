@@ -1,6 +1,7 @@
 #!/bin/bash
 # MacBook LaunchAgent helper: if origin/main moved past the latest GitHub release, ship.
-# No-op when dirty, when gh is not hailports, or when signing identity is missing.
+# No-op when dirty, when the hailports token is missing, or when signing identity is missing.
+# Uses `gh auth token --user hailports` so Valmont (or any other account) can stay active.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOG="$HOME/Library/Logs/arrange-auto-ship.log"
@@ -9,8 +10,14 @@ exec >>"$LOG" 2>&1
 echo "=== $(date) ==="
 cd "$ROOT"
 
+TOKEN="$(gh auth token --user hailports 2>/dev/null || true)"
+if [ -z "$TOKEN" ]; then
+  echo "skip: no hailports token"; exit 0
+fi
+export GH_TOKEN="$TOKEN"
+export GH_USER="hailports"
 if ! gh api user --jq .login 2>/dev/null | grep -qx hailports; then
-  echo "skip: gh not hailports"; exit 0
+  echo "skip: hailports token rejected"; exit 0
 fi
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "skip: working tree dirty"; exit 0

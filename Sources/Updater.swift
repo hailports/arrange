@@ -49,21 +49,9 @@ enum ArrangeUpdater {
 
     private static func runCheck() throws {
         guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else { return }
-        var request = URLRequest(url: url, timeoutInterval: 20)
-        request.setValue("Arrange/\(currentShortVersion)", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let sem = DispatchSemaphore(value: 0)
-        var data: Data?
-        var httpError: Error?
-        URLSession.shared.dataTask(with: request) { body, _, error in
-            data = body
-            httpError = error
-            sem.signal()
-        }.resume()
-        sem.wait()
-        if let httpError { throw httpError }
-        guard let data,
-              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        // One retry: api.github.com occasionally times out on wake / egress flap.
+        let data = try fetch(url, timeout: 30, attempts: 2)
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let tag = ((json["tag_name"] as? String) ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "v"))
         guard !tag.isEmpty, isNewer(tag, than: currentShortVersion) else { return }
         guard let assets = json["assets"] as? [[String: Any]],
@@ -96,25 +84,60 @@ enum ArrangeUpdater {
         return false
     }
 
+    private static func fetch(_ url: URL, timeout: TimeInterval, attempts: Int) throws -> Data {
+        var last: Error = UpdateError.download
+        for i in 0..<max(1, attempts) {
+            if i > 0 { Thread.sleep(forTimeInterval: 1.5) }
+            var request = URLRequest(url: url, timeoutInterval: timeout)
+            request.setValue("Arrange/\(currentShortVersion)", forHTTPHeaderField: "User-Agent")
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            let sem = DispatchSemaphore(value: 0)
+            var data: Data?
+            var httpError: Error?
+            URLSession.shared.dataTask(with: request) { body, _, error in
+                data = body
+                httpError = error
+                sem.signal()
+            }.resume()
+            sem.wait()
+            if let httpError {
+                last = httpError
+                continue
+            }
+            if let data { return data }
+            last = UpdateError.download
+        }
+        throw last
+    }
+
     private static func downloadFile(_ url: URL, name: String) throws -> URL {
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         try? FileManager.default.removeItem(at: dest)
-        let sem = DispatchSemaphore(value: 0)
-        var err: Error?
-        let task = URLSession.shared.downloadTask(with: url) { temp, _, error in
-            defer { sem.signal() }
-            if let error { err = error; return }
-            guard let temp else { err = UpdateError.download; return }
-            do {
-                try FileManager.default.moveItem(at: temp, to: dest)
-            } catch {
-                err = error
+        var last: Error = UpdateError.download
+        for i in 0..<2 {
+            if i > 0 { Thread.sleep(forTimeInterval: 1.5) }
+            let sem = DispatchSemaphore(value: 0)
+            var err: Error?
+            let task = URLSession.shared.downloadTask(with: url) { temp, _, error in
+                defer { sem.signal() }
+                if let error { err = error; return }
+                guard let temp else { err = UpdateError.download; return }
+                do {
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.moveItem(at: temp, to: dest)
+                } catch {
+                    err = error
+                }
             }
+            task.resume()
+            sem.wait()
+            if let err {
+                last = err
+                continue
+            }
+            return dest
         }
-        task.resume()
-        sem.wait()
-        if let err { throw err }
-        return dest
+        throw last
     }
 
     private static func install(dmg: URL) throws {
