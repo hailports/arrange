@@ -389,6 +389,7 @@ final class MirrorPanelController: NSObject {
     private var edgeNotes: [String] = []
     private var showAllAirPlay = false
     private var placed = false
+    private var sidecarSignature = ""
     /// Companion-link presence is not a UC link. Only the row the user armed, while edges stay live.
     /// Persisted so a restart keeps the blue row; cleared when every UC edge goes away.
     private var armedUniversalControlName: String? {
@@ -638,7 +639,15 @@ final class MirrorPanelController: NSObject {
     private func startLinkTimer() {
         linkTimer?.invalidate()
         linkTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            self?.scheduleReloadDisplays()
+            guard let self else { return }
+            // Sidecar peers are not Bonjour — poll while the panel is open.
+            let signature = SidecarLink.devices().map { "\($0.name):\($0.connected)" }.joined(separator: "|")
+            if signature != self.sidecarSignature {
+                self.sidecarSignature = signature
+                self.reloadDisplays(force: true)
+                return
+            }
+            self.scheduleReloadDisplays()
         }
     }
 
@@ -722,8 +731,13 @@ final class MirrorPanelController: NSObject {
             virtualPlacements.removeAll()
             armedUniversalControlName = nil
         }
-        let ipad = nearbyMachines.first { $0.kind == .ipad }?.name ?? "iPad"
-        let sidecarOn = next.contains { $0.name.localizedCaseInsensitiveContains("sidecar") }
+        let knownIPads = sidecarIPadNames
+        let ipad = nearbyMachines.first { $0.kind == .ipad }?.name
+            ?? knownIPads.first
+            ?? "iPad"
+        let sidecarOn = next.contains { DisplayCatalog.isSidecar($0, knownNames: knownIPads) }
+        // Sidecar and Universal Control are exclusive for the same iPad. Prefer the real
+        // Continuity display when Sidecar is up; otherwise show the UC edge tile.
         if !sidecarOn && linked {
             var tiles = UniversalControl.linkedTiles(named: ipad, among: next)
             for index in tiles.indices {
@@ -746,12 +760,14 @@ final class MirrorPanelController: NSObject {
         }
     }
 
+    private var sidecarIPadNames: [String] { SidecarLink.ipadDevices().map(\.name) }
+
     private func placeSidecarIfNeeded() {
-        guard let origin = pendingSidecarOrigin,
-              displays.contains(where: { $0.name.localizedCaseInsensitiveContains("sidecar") }) else { return }
-        pendingSidecarOrigin = nil
+        guard let origin = pendingSidecarOrigin else { return }
+        let known = sidecarIPadNames
         var next = displays.filter { !$0.isVirtual }
-        guard let index = next.firstIndex(where: { $0.name.localizedCaseInsensitiveContains("sidecar") }) else { return }
+        guard let index = next.firstIndex(where: { DisplayCatalog.isSidecar($0, knownNames: known) }) else { return }
+        pendingSidecarOrigin = nil
         next[index].origin = origin
         guard DisplayCatalog.apply(next) else { return }
         refreshArrangement()
@@ -794,6 +810,58 @@ final class MirrorPanelController: NSObject {
         }
         refreshArrangement()
         rebuild()
+    }
+
+    /// Continuity Sidecar: extend the Mac onto the iPad as a real display, parked beside the MacBook.
+    private var togglingSidecar = false
+    private func startSidecar(named name: String) {
+        guard !togglingSidecar else { return }
+        togglingSidecar = true
+        pendingSidecarOrigin = DisplayCatalog.sidecarOrigin(beside: displays.filter { !$0.isVirtual })
+            ?? DisplayCatalog.sidecarOrigin(beside: DisplayCatalog.current())
+        let finish: (String?) -> Void = { [weak self] error in
+            guard let self else { return }
+            self.togglingSidecar = false
+            if let error {
+                NSLog("Arrange: Sidecar connect %@: %@", name, error)
+                NSSound.beep()
+                self.pendingSidecarOrigin = nil
+            }
+            // Sidecar may take a moment to publish the CG display.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                self.reloadDisplays(force: true)
+                self.placeSidecarIfNeeded()
+            }
+        }
+        // UC and Sidecar fight for the same iPad — drop the UC link first when it is armed.
+        let needsUnlink = UniversalControl.hasActiveLink()
+            && armedUniversalControlName.map { UCArranger.samePeer($0, name) } == true
+        if needsUnlink {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                _ = UCArranger.linkMenu(toggle: name)
+                DispatchQueue.main.async {
+                    self?.armedUniversalControlName = nil
+                    SidecarLink.connect(named: name, finish)
+                }
+            }
+        } else {
+            SidecarLink.connect(named: name, finish)
+        }
+    }
+
+    private func stopSidecar() {
+        guard !togglingSidecar else { return }
+        togglingSidecar = true
+        pendingSidecarOrigin = nil
+        SidecarLink.disconnect { [weak self] error in
+            guard let self else { return }
+            self.togglingSidecar = false
+            if let error {
+                NSLog("Arrange: Sidecar disconnect: %@", error)
+                NSSound.beep()
+            }
+            self.reloadDisplays(force: true)
+        }
     }
 
     /// Connect or disconnect through the Displays "+" menu, the same switch System Settings uses.
@@ -875,12 +943,20 @@ final class MirrorPanelController: NSObject {
     }
 
     private var nearbyMachines: [NearbyMachine] {
-        nearbyRecords.compactMap { record -> NearbyMachine? in
+        var list = nearbyRecords.compactMap { record -> NearbyMachine? in
             guard !MachineNames.isSelf(record.name) else { return nil }
             let flags = UInt32(record.fields["rpFl"]?.replacingOccurrences(of: "0x", with: "").uppercased() ?? "0", radix: 16) ?? 0
             let machine = NearbyMachine(name: record.name, model: record.fields["rpMd"] ?? "", flags: flags)
             return machine.isUniversalControlPeer ? machine : nil
-        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+        // SidecarCore sees a Continuity iPad that companion-link Bonjour often skips.
+        for device in SidecarLink.ipadDevices() {
+            guard !MachineNames.isSelf(device.name) else { continue }
+            if list.contains(where: { UCArranger.samePeer($0.name, device.name) }) { continue }
+            let model = device.model.isEmpty ? "iPad" : device.model
+            list.append(NearbyMachine(name: device.name, model: model, flags: 0x10000))
+        }
+        return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     private func rebuild() {
@@ -892,8 +968,12 @@ final class MirrorPanelController: NSObject {
 
         stack.addArrangedSubview(labelBlock("Displays", size: 15, weight: .semibold, color: .labelColor, top: 14, bottom: 10))
         stack.addArrangedSubview(rule())
+        if RemoteSession.isActive {
+            stack.addArrangedSubview(labelBlock("Remote session active — canvas drags pause until Screens disconnects. Sidecar and Universal Control rows still work.", size: 11, weight: .regular, color: .secondaryLabelColor, top: 10, bottom: 8, wrap: true))
+            stack.addArrangedSubview(rule())
+        }
         stack.addArrangedSubview(labelBlock("Arrange Displays", size: 13, weight: .semibold, color: .labelColor, top: 12, bottom: 2))
-        stack.addArrangedSubview(labelBlock("Drag to arrange. Option-drag one onto another to mirror. Drag the white bar to move the menu bar.", size: 11, weight: .regular, color: .secondaryLabelColor, top: 0, bottom: 8, wrap: true))
+        stack.addArrangedSubview(labelBlock("Drag to arrange. Option-drag one onto another to mirror. Drag the white bar to move the menu bar. A Sidecar iPad is a real display; a Universal Control iPad is the blue tile.", size: 11, weight: .regular, color: .secondaryLabelColor, top: 0, bottom: 8, wrap: true))
         let canvasPad = NSView()
         canvasPad.translatesAutoresizingMaskIntoConstraints = false
         canvas.translatesAutoresizingMaskIntoConstraints = false
@@ -911,14 +991,20 @@ final class MirrorPanelController: NSObject {
         }
 
         stack.addArrangedSubview(rule())
-        stack.addArrangedSubview(labelBlock("Mirroring", size: 13, weight: .regular, color: .secondaryLabelColor, top: 10, bottom: 4))
-        let sidecars = displays.filter { !$0.isVirtual && $0.name.localizedCaseInsensitiveContains("sidecar") }
+        stack.addArrangedSubview(labelBlock("Sidecar / Continuity", size: 13, weight: .regular, color: .secondaryLabelColor, top: 10, bottom: 4))
+        let knownIPads = sidecarIPadNames
+        let sidecars = displays.filter { !$0.isVirtual && DisplayCatalog.isSidecar($0, knownNames: knownIPads) }
+        let sidecarOn = !sidecars.isEmpty
+        let ipads = nearbyMachines.filter { $0.kind == .ipad }
         if sidecars.isEmpty {
-            for machine in nearbyMachines where machine.kind == .ipad {
+            if ipads.isEmpty {
+                stack.addArrangedSubview(labelBlock("Looking for a nearby iPad…", size: 12, weight: .regular, color: .tertiaryLabelColor, top: 2, bottom: 6))
+            }
+            for machine in ipads {
                 let row = DeviceRow(title: shownName(machine.name))
                 row.symbol = "ipad"
                 row.onClick = { [weak self] in
-                    SidecarLink.connect(named: machine.name) { [weak self] _ in self?.reloadDisplays() }
+                    self?.startSidecar(named: machine.name)
                 }
                 stack.addArrangedSubview(row)
             }
@@ -928,14 +1014,17 @@ final class MirrorPanelController: NSObject {
                 row.symbol = "ipad"
                 row.filled = true
                 row.onClick = { [weak self] in
-                    SidecarLink.disconnect { [weak self] _ in self?.reloadDisplays() }
+                    self?.stopSidecar()
                 }
                 stack.addArrangedSubview(row)
             }
+            stack.addArrangedSubview(labelBlock("Drag the iPad tile on the canvas to place it beside the MacBook.", size: 11, weight: .regular, color: .tertiaryLabelColor, top: 2, bottom: 6, wrap: true))
         }
         let targets = airTargets
         let visible = showAllAirPlay ? targets : Array(targets.prefix(4))
-        if sidecars.isEmpty && visible.isEmpty {
+        if !visible.isEmpty {
+            stack.addArrangedSubview(labelBlock("AirPlay", size: 12, weight: .regular, color: .tertiaryLabelColor, top: 6, bottom: 2))
+        } else if sidecars.isEmpty && ipads.isEmpty {
             stack.addArrangedSubview(labelBlock("Looking for AirPlay receivers…", size: 12, weight: .regular, color: .tertiaryLabelColor, top: 2, bottom: 8))
         }
         for target in visible {
@@ -949,7 +1038,8 @@ final class MirrorPanelController: NSObject {
         }
 
         stack.addArrangedSubview(rule())
-        stack.addArrangedSubview(labelBlock("Link keyboard and mouse to:", size: 13, weight: .regular, color: .secondaryLabelColor, top: 10, bottom: 4))
+        stack.addArrangedSubview(labelBlock("Universal Control", size: 13, weight: .regular, color: .secondaryLabelColor, top: 10, bottom: 2))
+        stack.addArrangedSubview(labelBlock("Link keyboard and mouse — cursor crosses to the iPad without Sidecar. Drag the blue tile to set the edge.", size: 11, weight: .regular, color: .tertiaryLabelColor, top: 0, bottom: 4, wrap: true))
         // Once System Settings' link menu has been read, list only the peers it offers.
         let allowed = universalControlPeers
         let machines = nearbyMachines.filter { machine in
@@ -958,6 +1048,8 @@ final class MirrorPanelController: NSObject {
         }
         if !UniversalControl.isSupported {
             stack.addArrangedSubview(labelBlock("Universal Control isn’t supported on this Mac.", size: 12, weight: .regular, color: .secondaryLabelColor, top: 2, bottom: 8))
+        } else if sidecarOn {
+            stack.addArrangedSubview(labelBlock("Disconnect Sidecar to use Universal Control with this iPad.", size: 12, weight: .regular, color: .secondaryLabelColor, top: 2, bottom: 8, wrap: true))
         } else if machines.isEmpty {
             stack.addArrangedSubview(labelBlock("No nearby Macs or iPads", size: 12, weight: .regular, color: .tertiaryLabelColor, top: 2, bottom: 8))
         }
@@ -973,9 +1065,16 @@ final class MirrorPanelController: NSObject {
             let row = DeviceRow(title: shownName(machine.name))
             row.symbol = machine.kind == .ipad ? "ipad" : "laptopcomputer"
             // Blue = a live UC edge, on the peer that edge belongs to.
-            row.filled = linked && armedUniversalControlName.map { UCArranger.samePeer($0, machine.name) } == true
+            row.filled = !sidecarOn && linked && armedUniversalControlName.map { UCArranger.samePeer($0, machine.name) } == true
             row.onClick = { [weak self] in
-                self?.toggleUniversalControl(machine.name)
+                guard let self else { return }
+                if sidecarOn {
+                    NSSound.beep()
+                    self.edgeNotes = ["Disconnect Sidecar before linking Universal Control"]
+                    self.rebuild()
+                    return
+                }
+                self.toggleUniversalControl(machine.name)
             }
             stack.addArrangedSubview(row)
         }

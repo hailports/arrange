@@ -40,13 +40,84 @@ enum ArrangeMain {
                 && ArrangeUpdater.isNewer("1.1.0", than: "1.0")
                 && ArrangeUpdater.isNewer("1.1.1", than: "1.1")
                 && !ArrangeUpdater.isNewer("1.0", than: "1.1")
+            let sidecarNameOK = SidecarLink.isSidecarDisplayName("Sidecar Display")
+                && SidecarLink.isSidecarDisplayName("Continuity Display")
+                && SidecarLink.isSidecarDisplayName("alex’s iPad pro", knownDevices: ["alex's iPad pro"])
+                && !SidecarLink.isSidecarDisplayName("Built-in Retina Display", knownDevices: ["alex's iPad pro"])
+            let placement = DisplayCatalog.sidecarOrigin(beside: [
+                LayoutDisplay(id: 1, name: "Built-in Retina Display", origin: .zero, size: CGSize(width: 1512, height: 982), isMain: true, isBuiltin: true, mirrorOf: nil)
+            ], knownNames: ["alex's iPad pro"])
+            let placeOK = placement == CGPoint(x: 1512, y: 0)
             if !parseOK {
                 fputs("FAIL parseBrowse got \(String(describing: parsed))\n", stderr)
             }
             if !updateOK {
                 fputs("FAIL ArrangeUpdater.isNewer\n", stderr)
             }
-            exit((layoutOK && parseOK && updateOK) ? 0 : 1)
+            if !sidecarNameOK {
+                fputs("FAIL Sidecar display name matching\n", stderr)
+            }
+            if !placeOK {
+                fputs("FAIL sidecarOrigin got \(String(describing: placement))\n", stderr)
+            }
+            exit((layoutOK && parseOK && updateOK && sidecarNameOK && placeOK) ? 0 : 1)
+        }
+        if CommandLine.arguments.contains("--probe") {
+            let sidecar = SidecarLink.devices()
+            let ipads = SidecarLink.ipadDevices()
+            let displays = DisplayCatalog.current()
+            print("uc.supported=\(UniversalControl.isSupported)")
+            print("uc.enabled=\(UniversalControl.enabled)")
+            print("uc.magicEdges=\(UniversalControl.pushesThroughEdge)")
+            print("uc.linked=\(UniversalControl.hasActiveLink())")
+            print("ax=\(UCArranger.trusted)")
+            print("remote=\(RemoteSession.isActive)")
+            print("sidecar.devices=\(sidecar.count)")
+            for device in sidecar {
+                print("sidecar\t\(device.connected ? "on" : "off")\t\(device.name)\t\(device.model)")
+            }
+            print("sidecar.ipads=\(ipads.count)")
+            print("displays=\(displays.count)")
+            for display in displays {
+                let mark = DisplayCatalog.isSidecar(display, knownNames: ipads.map(\.name)) ? "sidecar" : (display.isVirtual ? "virtual" : "display")
+                print("display\t\(mark)\t\(display.name)\t\(Int(display.origin.x)),\(Int(display.origin.y)) \(Int(display.size.width))x\(Int(display.size.height))")
+            }
+            if let origin = DisplayCatalog.sidecarOrigin(beside: displays, knownNames: ipads.map(\.name)) {
+                print("sidecar.defaultOrigin=\(Int(origin.x)),\(Int(origin.y))")
+            }
+            exit(0)
+        }
+        if let toggleIndex = CommandLine.arguments.firstIndex(of: "--uc-toggle") {
+            let name = CommandLine.arguments.dropFirst(toggleIndex + 1).first ?? ""
+            guard !name.isEmpty else {
+                fputs("usage: Arrange --uc-toggle <device name>\n", stderr)
+                exit(2)
+            }
+            guard UCArranger.trusted else {
+                fputs("Arrange needs Accessibility to toggle Universal Control\n", stderr)
+                UCArranger.promptForTrust()
+                exit(3)
+            }
+            // System Settings AX driving needs a live AppKit run loop. linkMenu itself
+            // must stay off the main queue — openCovered() syncs back to main.
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = UCArranger.linkMenu(toggle: name)
+                DispatchQueue.main.async {
+                    print("uc.toggle=\(result.note)")
+                    if let peers = result.peers {
+                        for (peer, on) in peers.sorted(by: { $0.key < $1.key }) {
+                            print("uc.peer\t\(on ? "on" : "off")\t\(peer)")
+                        }
+                    }
+                    print("uc.linked=\(UniversalControl.hasActiveLink())")
+                    let ok = result.note == "connected" || result.note == "disconnected" || result.note == "unchanged"
+                    exit(ok ? 0 : 1)
+                }
+            }
+            app.run()
+            return
         }
         if CommandLine.arguments.contains("--check-update") {
             ArrangeUpdater.check(forced: true)

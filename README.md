@@ -25,9 +25,13 @@ Open **System Settings › Privacy & Security**, click **Open Anyway** next to A
   drag the white bar to move the menu bar. It applies through CoreGraphics and sticks.
 - **Move the Universal Control iPad.** A linked iPad shows in the canvas at its real
   position. Dropping it moves the live UC edge, not a preview.
-- **Link keyboard and mouse.** The list matches System Settings. Click a device to link it,
-  click again to unlink. Blue means System Settings shows it as linked.
-- **Sidecar.** Clicking a nearby iPad under Mirroring starts Sidecar, and clicking it again stops it.
+- **Link keyboard and mouse.** The list merges Continuity Sidecar peers with companion-link
+  Bonjour (an iPad often shows in SidecarCore even when Bonjour skips it). Click to link or
+  unlink. Blue means a live UC edge.
+- **Sidecar / Continuity.** Clicking a nearby iPad starts Sidecar as a real display and parks
+  it to the right of the MacBook; click again to disconnect. Sidecar and Universal Control are
+  exclusive for the same iPad — Arrange unlinks UC before starting Sidecar, and refuses UC
+  while Sidecar is up.
 - **AirPlay receivers** are listed via Bonjour. Starting AirPlay mirroring to them is **not
   implemented**. A click just beeps.
 
@@ -81,6 +85,7 @@ ARRANGE_SIGN_IDENTITY="Your Identity" ./build.sh   # keeps the Accessibility gra
 open Arrange.app                             # menu-bar icon: a monitor over a rounded square
 ARRANGE_SHOW=1 Arrange.app/Contents/MacOS/Arrange   # opens the panel on launch
 Arrange.app/Contents/MacOS/Arrange --self-test       # layout + parser checks, exit 0 = pass
+Arrange.app/Contents/MacOS/Arrange --probe            # Sidecar peers, UC flags, live displays
 ```
 
 Needs the Xcode command-line tools (`swiftc`, `clang`). No packages.

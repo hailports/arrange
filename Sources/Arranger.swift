@@ -121,18 +121,25 @@ enum UCArranger {
         guard let s = opened else { return (nil, error) }
         defer { s.close() }
         func readMenu(press: String?) -> [String: Bool]? {
-            guard let plus = waitFor(5, { find(s.root) { (attr($0, kAXIdentifierAttribute) as? String) == "plus" } }) else { return nil }
+            // Displays pane can lag on lid-shut / Continuity wake; wait longer for the "+" control.
+            guard let plus = waitFor(8, {
+                find(s.root) { (attr($0, kAXIdentifierAttribute) as? String) == "plus" }
+                    ?? find(s.root) { desc($0) == "Add" || desc($0) == "Add Display" || desc($0) == "＋" }
+            }) else { return nil }
             AXUIElementPerformAction(plus, kAXPressAction as CFString)
-            guard let menu = waitFor(2, { find(s.root) { e in
-                role(e) == "AXMenu" && children(e).contains { (attr($0, kAXTitleAttribute) as? String) == "Link keyboard and mouse to" }
+            guard let menu = waitFor(4, { find(s.root) { e in
+                role(e) == "AXMenu" && children(e).contains {
+                    let title = attr($0, kAXTitleAttribute) as? String ?? ""
+                    return title == "Link keyboard and mouse to" || title.hasPrefix("Link keyboard")
+                }
             } }) else { return nil }
             var peers: [String: Bool] = [:]
             var inUC = false
             var hit: AXUIElement?
             for item in children(menu) {
                 let title = attr(item, kAXTitleAttribute) as? String ?? ""
-                if title == "Link keyboard and mouse to" { inUC = true; continue }
-                if title == "Mirror or extend to" { inUC = false; continue }
+                if title == "Link keyboard and mouse to" || title.hasPrefix("Link keyboard") { inUC = true; continue }
+                if title == "Mirror or extend to" || title.hasPrefix("Mirror or extend") { inUC = false; continue }
                 guard inUC, !title.isEmpty else { continue }
                 let mark = attr(item, kAXMenuItemMarkCharAttribute) as? String ?? ""
                 peers[title] = !mark.isEmpty
