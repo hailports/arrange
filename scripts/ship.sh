@@ -5,8 +5,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+TOKEN="$(gh auth token --user hailports 2>/dev/null || true)"
+if [ -z "$TOKEN" ]; then
+  echo "no hailports token; run: gh auth login --user hailports" >&2
+  exit 1
+fi
+export GH_TOKEN="$TOKEN"
+export GH_USER="hailports"
 if ! gh api user --jq .login 2>/dev/null | grep -qx hailports; then
-  echo "switch gh to hailports first: gh auth switch" >&2
+  echo "hailports token rejected; re-auth: gh auth login --user hailports" >&2
   exit 1
 fi
 

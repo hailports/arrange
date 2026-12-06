@@ -12,7 +12,7 @@ its own canvas**.
 
 ## Install
 
-Download **Arrange-1.0.dmg** from [Releases](https://github.com/hailports/arrange/releases/latest), open it, and drag
+Download **Arrange-1.1.1.dmg** from [Releases](https://github.com/hailports/arrange/releases/latest), open it, and drag
 Arrange to Applications.
 
 It is ad-hoc signed and **not notarized**, so the first launch is blocked with "Apple could not verify…".
@@ -71,7 +71,7 @@ second during a move.
 
 - **MacBook (runs Arrange):** `scripts/ship.sh` builds, signs, installs to `~/Applications/Arrange.app`, pushes, and publishes a GitHub Release DMG. The app self-updates from Releases (~45s after launch, every 6h, on wake). `scripts/install-macbook-agents.sh` auto-ships when `main` moves. `scripts/enable-login.sh` loads the menu-bar LaunchAgent.
 - **Mac Mini (build only):** never install or launch Arrange. `scripts/mini-verify.sh` pulls, builds ad-hoc, runs `--self-test`, deletes the app. `scripts/install-mini-agents.sh` runs that hourly.
-- Switch `gh` to **hailports** before shipping (`gh auth switch`).
+- Shipping uses the **hailports** token (`gh auth token --user hailports`); the active `gh` account can stay elsewhere.
 
 ## Build and run
 

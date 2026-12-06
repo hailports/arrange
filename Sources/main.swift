@@ -38,6 +38,7 @@ enum ArrangeMain {
                 && morning?.add == true && morning?.name == "alex's iPad pro"
             let updateOK = ArrangeUpdater.isNewer("1.1", than: "1.0")
                 && ArrangeUpdater.isNewer("1.1.0", than: "1.0")
+                && ArrangeUpdater.isNewer("1.1.1", than: "1.1")
                 && !ArrangeUpdater.isNewer("1.0", than: "1.1")
             if !parseOK {
                 fputs("FAIL parseBrowse got \(String(describing: parsed))\n", stderr)
