@@ -301,10 +301,72 @@ final class ServiceBrowser {
 }
 
 enum SidecarLink {
+    struct Device: Equatable {
+        var name: String
+        var model: String
+        var connected: Bool
+    }
+
+    /// Continuity Sidecar peers from SidecarCore. Bonjour `_companion-link` often omits a
+    /// nearby iPad that Sidecar still lists, so the panel reads both.
+    /// SidecarCore briefly returns [] while the lid is shut; keep the last good list for a minute.
+    private static var cachedDevices: [Device] = []
+    private static var cachedAt: TimeInterval = 0
+
+    static func devices() -> [Device] {
+        guard let manager = manager() else { return cachedIfFresh() }
+        let available = manager.value(forKey: "devices") as? [NSObject] ?? []
+        let connected = Set((manager.value(forKey: "connectedDevices") as? [NSObject] ?? []).compactMap { deviceName($0) }.map(fold))
+        var seen = Set<String>()
+        var out: [Device] = []
+        for object in available {
+            guard let name = deviceName(object), !name.isEmpty else { continue }
+            let key = fold(name)
+            guard seen.insert(key).inserted else { continue }
+            let model = (object.value(forKey: "model") as? String) ?? ""
+            out.append(Device(name: name, model: model, connected: connected.contains(key)))
+        }
+        for object in (manager.value(forKey: "connectedDevices") as? [NSObject] ?? []) {
+            guard let name = deviceName(object), !name.isEmpty else { continue }
+            let key = fold(name)
+            guard seen.insert(key).inserted else { continue }
+            let model = (object.value(forKey: "model") as? String) ?? ""
+            out.append(Device(name: name, model: model, connected: true))
+        }
+        out.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        if !out.isEmpty {
+            cachedDevices = out
+            cachedAt = Date().timeIntervalSince1970
+            return out
+        }
+        return cachedIfFresh()
+    }
+
+    private static func cachedIfFresh() -> [Device] {
+        Date().timeIntervalSince1970 - cachedAt < 60 ? cachedDevices : []
+    }
+
+    static func ipadDevices() -> [Device] {
+        devices().filter { isIPad(model: $0.model, name: $0.name) }
+    }
+
+    static func isConnected(named name: String) -> Bool {
+        devices().contains { $0.connected && same($0.name, name) }
+    }
+
+    /// Continuity Sidecar may show up as "Sidecar Display" or under the iPad's own name.
+    static func isSidecarDisplayName(_ name: String, knownDevices: [String] = []) -> Bool {
+        let raw = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return false }
+        if raw.localizedCaseInsensitiveContains("sidecar") { return true }
+        if raw.localizedCaseInsensitiveContains("continuity display") { return true }
+        return knownDevices.contains { same($0, raw) }
+    }
+
     static func connect(named name: String, _ done: @escaping (String?) -> Void) {
         guard let manager = manager(),
               let devices = manager.value(forKey: "devices") as? [NSObject],
-              let device = devices.first(where: { same($0.value(forKey: "name") as? String, name) }) else {
+              let device = devices.first(where: { same(deviceName($0), name) }) else {
             done("no sidecar device")
             return
         }
@@ -327,14 +389,30 @@ enum SidecarLink {
         return cls.perform(NSSelectorFromString("sharedManager"))?.takeUnretainedValue() as? NSObject
     }
 
-    private static func same(_ raw: String?, _ wanted: String) -> Bool {
-        func fold(_ text: String) -> String {
-            String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    private static func deviceName(_ device: NSObject) -> String? {
+        device.value(forKey: "name") as? String
+    }
+
+    private static func isIPad(model: String, name: String) -> Bool {
+        let model = model.lowercased()
+        let name = name.lowercased()
+        if model.hasPrefix("ipad") || name.contains("ipad") { return true }
+        // SidecarCore sometimes omits model; non-Mac Continuity display peers are iPads.
+        if model.hasPrefix("mac") || name.contains("macbook") || name.contains("imac") || name.contains("mac mini") {
+            return false
         }
+        return model.isEmpty && !name.isEmpty
+    }
+
+    static func same(_ raw: String?, _ wanted: String) -> Bool {
         guard let raw else { return false }
         let left = fold(raw)
         let right = fold(wanted)
         return left == right || left.contains(right) || right.contains(left)
+    }
+
+    static func fold(_ text: String) -> String {
+        String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
     }
 
     private static func call(_ manager: NSObject, _ name: String, _ device: NSObject, _ done: @escaping (String?) -> Void) {
@@ -422,10 +500,31 @@ enum DisplayCatalog {
     static func current() -> [LayoutDisplay] {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
-        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return [] }
+        // Lid-shut / clamshell: Active can be empty while Online (and NSScreen) still list the panel.
+        var ok = CGGetActiveDisplayList(16, &ids, &count) == .success && count > 0
+        if !ok {
+            ok = CGGetOnlineDisplayList(16, &ids, &count) == .success && count > 0
+        }
         let screens = NSScreen.screens.compactMap { screen -> (CGDirectDisplayID, NSScreen)? in
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
             return (number.uint32Value, screen)
+        }
+        if !ok {
+            // Last resort: build from NSScreen so the canvas is never blank beside an iPad.
+            return screens.map { id, screen in
+                let bounds = CGDisplayBounds(id)
+                let frame = bounds.isNull || bounds.isEmpty ? screen.frame : bounds
+                let mirror = CGDisplayMirrorsDisplay(id)
+                return LayoutDisplay(
+                    id: id,
+                    name: screen.localizedName,
+                    origin: frame.origin,
+                    size: frame.size,
+                    isMain: CGDisplayIsMain(id) != 0 || screens.count == 1,
+                    isBuiltin: CGDisplayIsBuiltin(id) != 0,
+                    mirrorOf: mirror == 0 ? nil : mirror
+                )
+            }
         }
         let total = Int(clamping: count)
         return (0..<total).map { index in
@@ -443,6 +542,20 @@ enum DisplayCatalog {
                 mirrorOf: mirror == 0 ? nil : mirror
             )
         }
+    }
+
+    /// Sidecar / Continuity display tile: classic "Sidecar…" name, or the iPad's own name once linked.
+    static func isSidecar(_ display: LayoutDisplay, knownNames: [String] = SidecarLink.ipadDevices().map(\.name)) -> Bool {
+        if display.isVirtual || display.isBuiltin { return false }
+        return SidecarLink.isSidecarDisplayName(display.name, knownDevices: knownNames)
+    }
+
+    /// Default Continuity layout: iPad sits to the right of the MacBook / main display.
+    static func sidecarOrigin(beside displays: [LayoutDisplay], knownNames: [String] = SidecarLink.ipadDevices().map(\.name)) -> CGPoint? {
+        let hosts = displays.filter { !$0.isVirtual && $0.mirrorOf == nil && !isSidecar($0, knownNames: knownNames) }
+        let host = hosts.first(where: \.isMain) ?? hosts.first(where: \.isBuiltin) ?? hosts.first
+        guard let host else { return nil }
+        return CGPoint(x: host.frame.maxX, y: host.origin.y)
     }
 
     static func wallpaper(for id: CGDirectDisplayID) -> NSImage? {
