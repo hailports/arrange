@@ -49,7 +49,7 @@ every UC write path. Arrange does not try to get around that. It drives the
 3. **Moving:** it opens the Arrange sheet and repeats your drag, scaled, on the iPad tile.
    The sheet ignores mouse events under any window, so the cover leaves a small hole over
    the drag path. The cursor makes one quick trip there and is put back.
-4. It presses Done, quits Settings if it opened it, and returns focus to your app.
+4. It presses Done, always quits Settings afterward (leaving Displays mid-sheet wedges brightness), and returns focus to your app.
 
 Expect System Settings to flash briefly in the Dock and the cursor to jump for about a
 second during a move.
