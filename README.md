@@ -54,6 +54,10 @@ every UC write path. Arrange does not try to get around that. It drives the
 Expect System Settings to flash briefly in the Dock and the cursor to jump for about a
 second during a move.
 
+While Screen Sharing / High Performance is connected (lid open or shut), Arrange stays
+hard-idle: it closes its panel, clears arrangement-hold, ignores display reconfigs, and
+refuses Sidecar / Universal Control drives so the remote session stays smooth.
+
 ## Requirements and limits — read before using
 
 - **Apple silicon (arm64) only.** `Sources/uc_self.S` holds arm64 trampolines into Swift

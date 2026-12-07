@@ -456,8 +456,8 @@ enum RemoteSession {
     static var isActive: Bool {
         let now = Date().timeIntervalSince1970
         if now - cachedAt < 2 { return cachedValue }
-        // pgrep first; netstat only if needed.
-        cachedValue = screensharingdRunning() || port5900Peer()
+        // pgrep first; netstat / mobile state only if needed.
+        cachedValue = screensharingdRunning() || port5900Peer() || mobileSessionActive()
         cachedAt = now
         return cachedValue
     }
@@ -493,6 +493,23 @@ enum RemoteSession {
             if local.hasSuffix(".5900"), remote != "*.*" { return true }
         }
         return false
+    }
+
+    /// Written by the remote-direct / High Performance path; covers lid-shut gaps
+    /// where screensharingd naming briefly disagrees with the live session.
+    private static func mobileSessionActive() -> Bool {
+        let path = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Remote4by3/mobile-session-state.env")
+        guard let text = try? String(contentsOf: path, encoding: .utf8) else { return false }
+        var connected = false
+        var profile = ""
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { continue }
+            if parts[0] == "mobile_connected" { connected = parts[1] == "1" }
+            if parts[0] == "mobile_profile" { profile = parts[1] }
+        }
+        return connected && (profile == "mirror" || profile == "virtual")
     }
 }
 
