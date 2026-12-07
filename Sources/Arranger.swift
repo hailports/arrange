@@ -74,18 +74,24 @@ enum UCArranger {
 
     private static func openCovered() -> (Session?, String) {
         let bundle = settingsBundle
-        let wasRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty
         let saved = CGEvent(source: nil)?.location
         let previous = DispatchQueue.main.sync { NSWorkspace.shared.frontmostApplication }
+        // Captured after the AX root exists so close can dismiss sheets even on early failure.
+        var sessionRoot: AXUIElement?
         let close = {
+            if let root = sessionRoot { dismissOpenChrome(root) }
             if let saved { CGWarpMouseCursorPosition(saved) }
-            if !wasRunning {
-                NSRunningApplication.runningApplications(withBundleIdentifier: bundle).forEach { $0.terminate() }
+            // Always quit Settings after we drove Displays. Leaving the Arrange sheet or
+            // Displays pane mid-drive wedges CoreBrightness (brightness slider disappears).
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundle).forEach { $0.terminate() }
+            _ = waitFor(2) {
+                NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty ? true : nil
             }
             DispatchQueue.main.sync {
                 Cover.shared.hide()
                 if let previous, previous.bundleIdentifier != bundle { previous.activate() }
             }
+            softHealBrightnessUI()
         }
         guard let url = URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension") else {
             return (nil, "bad settings url")
@@ -100,6 +106,7 @@ enum UCArranger {
             close(); return (nil, "System Settings did not open")
         }
         let root = AXUIElementCreateApplication(app.processIdentifier)
+        sessionRoot = root
         guard let window = waitFor(4, { (attr(root, kAXWindowsAttribute) as? [AXUIElement])?.first }) else {
             close(); return (nil, "Settings window did not appear")
         }
@@ -111,6 +118,52 @@ enum UCArranger {
         let windowFrame = frame(window).insetBy(dx: -24, dy: -24)
         DispatchQueue.main.sync { Cover.shared.show(windowFrame, hole: nil) }
         return (Session(app: app, root: root, window: window, frame: windowFrame, close: close), "")
+    }
+
+    /// Close Arrange / link menus left open after AX work.
+    private static func dismissOpenChrome(_ root: AXUIElement) {
+        if let menu = find(root, { role($0) == "AXMenu" }) {
+            AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+            usleep(200_000)
+        }
+        if let done = find(root, { desc($0) == "Done" }) {
+            AXUIElementPerformAction(done, kAXPressAction as CFString)
+            usleep(400_000)
+            return
+        }
+        if let cancel = find(root, { desc($0) == "Cancel" }) {
+            AXUIElementPerformAction(cancel, kAXPressAction as CFString)
+            usleep(400_000)
+        }
+    }
+
+    /// DisplayServices get failing (rc 1000) is the wedge that hides the brightness slider.
+    /// Soft heal without sudo: bounce Control Center. corebrightnessd still needs a password.
+    private static func softHealBrightnessUI() {
+        guard !brightnessReadable() else { return }
+        NSLog("Arrange: DisplayServices brightness unreadable after Settings drive; restarting Control Center")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+        p.arguments = ["ControlCenter"]
+        try? p.run()
+        p.waitUntilExit()
+        usleep(600_000)
+        if !brightnessReadable() {
+            NSLog("Arrange: brightness still unreadable; corebrightnessd may need a restart")
+        }
+    }
+
+    private static func brightnessReadable() -> Bool {
+        guard let handle = dlopen(
+            "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices",
+            RTLD_LAZY
+        ) else { return true }
+        defer { dlclose(handle) }
+        typealias GetBrightness = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+        guard let sym = dlsym(handle, "DisplayServicesGetBrightness") else { return true }
+        let get = unsafeBitCast(sym, to: GetBrightness.self)
+        var value: Float = -1
+        return get(CGMainDisplayID(), &value) == 0 && value >= 0
     }
 
     /// The Displays "+" menu lists real UC peers with a check on the linked one.
