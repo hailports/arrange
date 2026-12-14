@@ -586,12 +586,8 @@ enum DisplayCatalog {
     }
 
     static func apply(_ displays: [LayoutDisplay]) -> Bool {
-        // Never fight Screen Sharing / High Performance, and never commit a partial
-        // list while the desk is still enumerating after a viewer leaves.
-        if RemoteSession.isActive {
-            NSLog("Arrange: skip display apply; remote session active")
-            return false
-        }
+        // Still refuse a partial list while the desk is enumerating after a
+        // viewer leaves; Screen Sharing itself no longer blocks applies.
         let live = current()
         let physical = displays.filter { !$0.isVirtual }
         guard !physical.isEmpty else { return true }

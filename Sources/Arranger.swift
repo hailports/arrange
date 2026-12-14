@@ -138,9 +138,30 @@ enum UCArranger {
     }
 
     /// DisplayServices get failing (rc 1000) is the wedge that hides the brightness slider.
-    /// Soft heal without sudo: bounce Control Center. corebrightnessd still needs a password.
+    /// Prefer ~/bin/brightness-heal (soft Control Center bounce, then corebrightnessd via
+    /// NOPASSWD). Fall back to killall ControlCenter if the helper is missing.
     private static func softHealBrightnessUI() {
         guard !brightnessReadable() else { return }
+        // High Performance remotes swap out the built-in; rc 1000 is expected there.
+        if RemoteSession.isActive {
+            NSLog("Arrange: brightness unreadable during remote session; leaving CoreBrightness alone")
+            return
+        }
+        let helper = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("bin/brightness-heal")
+        if FileManager.default.isExecutableFile(atPath: helper.path) {
+            NSLog("Arrange: DisplayServices brightness unreadable; running brightness-heal")
+            let p = Process()
+            p.executableURL = helper
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+            p.waitUntilExit()
+            usleep(400_000)
+            if !brightnessReadable() {
+                NSLog("Arrange: brightness-heal left DisplayServices unreadable")
+            }
+            return
+        }
         NSLog("Arrange: DisplayServices brightness unreadable after Settings drive; restarting Control Center")
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
