@@ -54,9 +54,9 @@ every UC write path. Arrange does not try to get around that. It drives the
 Expect System Settings to flash briefly in the Dock and the cursor to jump for about a
 second during a move.
 
-While Screen Sharing / High Performance is connected (lid open or shut), Arrange stays
-hard-idle: it closes its panel, clears arrangement-hold, ignores display reconfigs, and
-refuses Sidecar / Universal Control drives so the remote session stays smooth.
+Screen Sharing / High Performance no longer forces Arrange idle. The panel stays open and
+display moves, Sidecar, and Universal Control still work while a viewer is connected. The
+closed panel still ignores remote reconfig storms so CPU stays quiet when you are not using it.
 
 ## Requirements and limits — read before using
 

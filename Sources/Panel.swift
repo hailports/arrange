@@ -518,8 +518,6 @@ final class MirrorPanelController: NSObject {
 
     private var holdTimer: Timer?
     private var linkTimer: Timer?
-    private var remoteWatchTimer: Timer?
-    private var wasRemote = false
     private var linkSignature = ""
     private var reloadWorkItem: DispatchWorkItem?
     private var reconfigRegistered = false
@@ -528,8 +526,8 @@ final class MirrorPanelController: NSObject {
     private static let reconfigCallback: CGDisplayReconfigurationCallBack = { _, flags, user in
         guard let user else { return }
         if flags.contains(.beginConfigurationFlag) { return }
-        // Remotes (lid open or shut) reconfigure constantly; never rebuild on that.
-        if RemoteSession.isActive { return }
+        // reloadDisplays() no-ops while the panel is closed (and especially during
+        // remote reconfig storms), so scheduling here stays cheap.
         let controller = Unmanaged<MirrorPanelController>.fromOpaque(user).takeUnretainedValue()
         DispatchQueue.main.async { controller.scheduleReloadDisplays() }
     }
@@ -552,12 +550,9 @@ final class MirrorPanelController: NSObject {
             CGDisplayRegisterReconfigurationCallback(Self.reconfigCallback, reconfigUserData)
             reconfigRegistered = true
         }
-        startRemoteWatch()
-        syncRemoteIdle()
     }
 
     func shutdown() {
-        stopRemoteWatch()
         stopHold()
         stopLinkTimer()
         reloadWorkItem?.cancel()
@@ -572,23 +567,14 @@ final class MirrorPanelController: NSObject {
     }
 
     func show() {
-        // During Screen Sharing / High Performance, stay read-only: no hold file,
-        // no UC edge polling, no Sidecar/UC AX — remotes stay smooth lid open or shut.
-        let remote = RemoteSession.isActive
         setChromeActive(true)
-        if remote {
-            stopHold()
-            stopLinkTimer()
-            ArrangementHold.clear()
-        } else {
-            startHold()
-            startLinkTimer()
-        }
+        startHold()
+        startLinkTimer()
         // Order front first, then force-reload: reloadDisplays() no-ops while ordered
         // out (CPU-spin fix), which left the arrange canvas empty on every open.
         window.makeKeyAndOrderFront(nil)
         reloadDisplays(force: true)
-        if !remote { refreshEdges() }
+        refreshEdges()
         rebuild()
         canvas.needsDisplay = true
         place()
@@ -596,33 +582,6 @@ final class MirrorPanelController: NSObject {
         DispatchQueue.main.async { [weak self] in
             self?.canvas.needsDisplay = true
             self?.place()
-        }
-    }
-
-    private func startRemoteWatch() {
-        remoteWatchTimer?.invalidate()
-        remoteWatchTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
-            self?.syncRemoteIdle()
-        }
-    }
-
-    private func stopRemoteWatch() {
-        remoteWatchTimer?.invalidate()
-        remoteWatchTimer = nil
-    }
-
-    /// Close chrome and drop arrangement-hold as soon as a viewer appears.
-    private func syncRemoteIdle() {
-        let remote = RemoteSession.isActive
-        defer { wasRemote = remote }
-        guard remote else { return }
-        if window.isVisible {
-            NSLog("Arrange: remote session — closing panel for smooth Screen Sharing")
-            close()
-        } else if !wasRemote {
-            NSLog("Arrange: remote session — hard idle")
-            stopHold()
-            ArrangementHold.clear()
         }
     }
 
@@ -832,13 +791,6 @@ final class MirrorPanelController: NSObject {
         let previous = displays
         let live = DisplayCatalog.current()
         let physical = arranged.filter { !$0.isVirtual }
-        if RemoteSession.isActive {
-            NSSound.beep()
-            NSLog("Arrange: refuse rearrange during remote session")
-            refreshArrangement()
-            rebuild()
-            return
-        }
         if !LayoutMath.sameArrangement(live, physical) {
             _ = DisplayCatalog.apply(physical)
         }
@@ -860,11 +812,6 @@ final class MirrorPanelController: NSObject {
     private var togglingSidecar = false
     private func startSidecar(named name: String) {
         guard !togglingSidecar else { return }
-        guard !RemoteSession.isActive else {
-            NSSound.beep()
-            NSLog("Arrange: refuse Sidecar during remote session")
-            return
-        }
         togglingSidecar = true
         pendingSidecarOrigin = DisplayCatalog.sidecarOrigin(beside: displays.filter { !$0.isVirtual })
             ?? DisplayCatalog.sidecarOrigin(beside: DisplayCatalog.current())
@@ -900,11 +847,6 @@ final class MirrorPanelController: NSObject {
 
     private func stopSidecar() {
         guard !togglingSidecar else { return }
-        guard !RemoteSession.isActive else {
-            NSSound.beep()
-            NSLog("Arrange: refuse Sidecar disconnect during remote session")
-            return
-        }
         togglingSidecar = true
         pendingSidecarOrigin = nil
         SidecarLink.disconnect { [weak self] error in
@@ -922,11 +864,6 @@ final class MirrorPanelController: NSObject {
     private var togglingUC = false
     private func toggleUniversalControl(_ name: String) {
         guard !togglingUC else { return }
-        guard !RemoteSession.isActive else {
-            NSSound.beep()
-            NSLog("Arrange: refuse UC toggle during remote session")
-            return
-        }
         guard UCArranger.trusted else {
             UCArranger.promptForTrust()
             return
@@ -959,13 +896,6 @@ final class MirrorPanelController: NSObject {
     private var arrangingUC = false
     private func applyUniversalControl(_ target: UCArranger.Target, tile: LayoutDisplay, physical: [LayoutDisplay]) {
         guard !arrangingUC else { return }
-        guard !RemoteSession.isActive else {
-            NSSound.beep()
-            NSLog("Arrange: refuse UC arrange during remote session")
-            refreshArrangement()
-            rebuild()
-            return
-        }
         guard UCArranger.trusted else {
             UCArranger.promptForTrust()
             edgeNotes = ["Allow Arrange in Accessibility to move the iPad"]
@@ -1034,10 +964,6 @@ final class MirrorPanelController: NSObject {
 
         stack.addArrangedSubview(labelBlock("Displays", size: 15, weight: .semibold, color: .labelColor, top: 14, bottom: 10))
         stack.addArrangedSubview(rule())
-        if RemoteSession.isActive {
-            stack.addArrangedSubview(labelBlock("Remote session active — Arrange is idle until Screens disconnects. No display moves, Sidecar, or Universal Control while you are remoted in (lid open or shut).", size: 11, weight: .regular, color: .secondaryLabelColor, top: 10, bottom: 8, wrap: true))
-            stack.addArrangedSubview(rule())
-        }
         stack.addArrangedSubview(labelBlock("Arrange Displays", size: 13, weight: .semibold, color: .labelColor, top: 12, bottom: 2))
         stack.addArrangedSubview(labelBlock("Drag to arrange. Option-drag one onto another to mirror. Drag the white bar to move the menu bar. A Sidecar iPad is a real display; a Universal Control iPad is the blue tile.", size: 11, weight: .regular, color: .secondaryLabelColor, top: 0, bottom: 8, wrap: true))
         let canvasPad = NSView()
