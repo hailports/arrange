@@ -586,7 +586,9 @@ final class MirrorPanelController: NSObject {
     }
 
     @objc private func statusClicked(_ sender: Any?) {
-        if NSApp.currentEvent?.type == .rightMouseUp {
+        // Any click opens the panel. A trackpad tap can arrive as a right-click
+        // (CLVX two-finger tap), so Quit sits behind Option-click only.
+        if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
             let menu = NSMenu()
             menu.addItem(withTitle: "Quit Arrange", action: #selector(quit), keyEquivalent: "q")
             menu.items.forEach { $0.target = self }
